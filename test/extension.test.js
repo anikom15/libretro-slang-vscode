@@ -446,17 +446,18 @@ function document(text, file = "C:\\shaders\\root.slang") {
   const invalid = document([
     "#version 450",
     '#pragma parameter Gain "Gain" 1 0 2 0.1',
-    "layout(push_constant) uniform Push { int Gain; float FrameCount; } constants;",
+    "layout(push_constant) uniform Push { int Gain; float FrameCount; bool EnableHDR; } constants;",
     "#pragma stage vertex",
     "layout(location = 1) out vec2 first;",
     "#pragma stage fragment",
     "layout(location = 1) in vec3 second;"
   ].join("\n"));
   const invalidDiagnostics = await validate(invalid);
-  assert.strictEqual(invalidDiagnostics.length, 3);
+  assert.strictEqual(invalidDiagnostics.length, 4);
   assert.ok(invalidDiagnostics.every(item => item.severity === vscode.DiagnosticSeverity.Warning));
   assert.ok(invalidDiagnostics.some(item => item.message.includes('Uniform "Gain" must have type float')));
   assert.ok(invalidDiagnostics.some(item => item.message.includes('Uniform "FrameCount" must have type uint')));
+  assert.ok(invalidDiagnostics.some(item => item.message.includes('Uniform "EnableHDR" must have type float')));
   assert.ok(invalidDiagnostics.some(item => item.message.includes("location 1")));
   const conditional = document([
     "#version 450",
@@ -481,7 +482,7 @@ function document(text, file = "C:\\shaders\\root.slang") {
   assert.strictEqual(macroModel.defines[0].name, "MY_FLOAT");
   const macroSemantic = buildSemanticModel(macroModel);
   assert.strictEqual(macroSemantic.symbols.find(symbol => symbol.name === "Gain").type, "float");
-  assert.strictEqual(builtinType("EnableHDR"), "bool");
+  assert.strictEqual(builtinType("EnableHDR"), "float");
   assert.strictEqual(builtinType("CurrentSubFrame"), "uint");
   assert.strictEqual(builtinType("TotalSubFrames"), "uint");
 

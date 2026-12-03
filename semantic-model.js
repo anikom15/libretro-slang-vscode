@@ -22,7 +22,7 @@ const BUILTIN_TYPES = {
   FrameCount: "uint", FrameDirection: "int", Rotation: "uint",
   OriginalAspect: "float", OriginalAspectRotated: "float",
   OriginalFPS: "float", FrameTimeDelta: "uint",
-  EnableHDR: "bool", CurrentSubFrame: "uint", TotalSubFrames: "uint"
+  EnableHDR: "float", CurrentSubFrame: "uint", TotalSubFrames: "uint"
 };
 const QUALIFIERS = new Set([
   "const", "in", "out", "inout", "uniform", "flat", "smooth", "noperspective",
