@@ -23,7 +23,7 @@
     "preprocessor": {
       "patterns": [
         {"name": "meta.preprocessor.define.libretro-slang", "match": "^\\s*(#\\s*define)\\s+([A-Za-z_]\\w*)", "captures": {"1":{"name":"keyword.control.directive.libretro-slang"},"2":{"name":"entity.name.function.macro.libretro-slang"}}},
-        {"name": "meta.preprocessor.glsl", "match": "^\\s*#\\s*(define|if|ifdef|else|elif|endif|extension|version|line|error)\\b"},
+        {"name": "meta.preprocessor.glsl", "match": "^\\s*#\\s*(define|undef|if|ifdef|ifndef|else|elif|endif|extension|version|line|error)\\b"},
         {"name": "constant.other.version.glsl", "match": "(?<=#version\\s)\\d+(?:\\s+es)?"},
         {"name": "keyword.control.import.glsl", "match": "^\\s*#\\s*include(?:_optional)?\\b"}
       ]

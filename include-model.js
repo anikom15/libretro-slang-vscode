@@ -123,218 +123,92 @@ function includeAtLine(text) {
 }
 
 /**
- * Evaluate the limited expressions used by RetroArch-style shader preprocessor
- * directives. Unknown names and unsupported constructs evaluate conservatively
- * to false; arithmetic and boolean operators are recognized.
- * @param {string} expression Preprocessor expression.
- * @param {Set<string>} definitions Currently active macro names.
- * @param {Map<string, {replacement: string}>} defines Macro definitions.
- * @returns {boolean|number}
- */
-function evaluatePreprocessor(expression, definitions, defines) {
-  let source = expression.replace(/\bdefined\s*\(\s*([A-Za-z_]\w*)\s*\)/g, (_, name) => definitions.has(name) ? "1" : "0");
-  source = source.replace(/\bdefined\s+([A-Za-z_]\w*)\b/g, (_, name) => definitions.has(name) ? "1" : "0");
-  source = source.replace(/[A-Za-z_]\w*/g, name => {
-    if (name === "true") return "1";
-    if (name === "false") return "0";
-    if (!definitions.has(name)) return "0";
-    const replacement = defines.get(name)?.replacement.trim();
-    return /^[-+]?(?:0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)?)$/.test(replacement || "") ? replacement : "1";
-  });
-  const tokens = source.match(/(?:0[xX][0-9A-Fa-f]+|\d+(?:\.\d*)?|\.\d+|&&|\|\||==|!=|<=|>=|[()+\-*!/%<>&|])/g) || [];
-  let index = 0;
-  const peek = () => tokens[index];
-  const take = () => tokens[index++];
-  function number() {
-    const value = take();
-    if (!value) return 0;
-    if (/^0[xX]/.test(value)) return parseInt(value, 16);
-    return Number(value);
-  }
-  function primary() {
-    if (peek() === "(") {
-      take();
-      const value = ternary();
-      if (peek() === ")") take();
-      return value;
-    }
-    if (peek() === "!") {
-      take();
-      return primary() ? 0 : 1;
-    }
-    if (peek() === "+" || peek() === "-") {
-      const operator = take();
-      const value = primary();
-      return operator === "-" ? -value : value;
-    }
-    return number();
-  }
-  function multiplicative() {
-    let value = primary();
-    while (peek() === "*" || peek() === "/" || peek() === "%") {
-      const operator = take();
-      const right = primary();
-      value = operator === "*" ? value * right : operator === "/" ? value / right : value % right;
-    }
-    return value;
-  }
-  function additive() {
-    let value = multiplicative();
-    while (peek() === "+" || peek() === "-") {
-      const operator = take();
-      const right = multiplicative();
-      value = operator === "+" ? value + right : value - right;
-    }
-    return value;
-  }
-  function relational() {
-    let value = additive();
-    while (["<", "<=", ">", ">="].includes(peek())) {
-      const operator = take();
-      const right = additive();
-      if (operator === "<") value = value < right ? 1 : 0;
-      else if (operator === "<=") value = value <= right ? 1 : 0;
-      else if (operator === ">") value = value > right ? 1 : 0;
-      else value = value >= right ? 1 : 0;
-    }
-    return value;
-  }
-  function equality() {
-    let value = relational();
-    while (peek() === "==" || peek() === "!=") {
-      const operator = take();
-      const right = relational();
-      value = operator === "==" ? (value === right ? 1 : 0) : (value !== right ? 1 : 0);
-    }
-    return value;
-  }
-  function logicalAnd() {
-    let value = equality();
-    while (peek() === "&&") {
-      take();
-      const right = equality();
-      value = value && right ? 1 : 0;
-    }
-    return value;
-  }
-  function logicalOr() {
-    let value = logicalAnd();
-    while (peek() === "||") {
-      take();
-      const right = logicalAnd();
-      value = value || right ? 1 : 0;
-    }
-    return value;
-  }
-  function ternary() {
-    let value = logicalOr();
-    // The RA preprocessor commonly uses integers and short-circuitable boolean
-    // expressions; ternary expressions are intentionally not admitted here.
-    return value;
-  }
-  return ternary();
-}
-
-/**
  * Expand includes in source order and collect stages, parameters and aliases.
  * The resolver maps an including URI and path to a URI; read returns a source
  * object or null for a missing file. Each expanded entry retains its own URI and
  * line as well as rootLine, the root document's line for diagnostics. Stage
- * directives propagate through include boundaries. Cycles and read failures are
- * reported in issues; a missing optional include sets missingOptional instead.
+ * and conditional directives propagate through include boundaries. Includes and
+ * pragmas are processed independently of conditions, which are left to the GLSL
+ * compiler. Macro indexing is lexical, not a preprocessor evaluation. Cycles and
+ * read failures are reported in issues; missing optional includes set missingOptional.
  * @param {{uri: object, text: string}} root Root source.
  * @param {function(object, string): object} resolve Resolve an include URI.
  * @param {function(object): Promise<?{uri: object, text: string}>} read Read a source.
- * @returns {Promise<object>} Expanded entries, declarations, issues and dependencies.
+ * @returns {Promise<object>} Expanded entries, declarations, issues, warnings and dependencies.
  */
 async function buildIncludeModel(root, resolve, read) {
   const entries = [];
   const issues = [];
+  const warnings = [];
   const dependencies = new Set();
   const active = new Set();
   const defines = new Map();
   let missingOptional = false;
-  const frames = [];
-  const preprocessorActive = () => frames.every(frame => frame.active);
-  const preprocessorUncertain = () => frames.some(frame => frame.uncertain);
+  let conditionalDepth = 0;
 
   async function visit(source, rootLine) {
     const key = source.uri.toString();
     active.add(key);
     const lines = sourceLines(source.text);
-    const baseDepth = frames.length;
+    let continued = false;
     for (let line = 0; line < lines.length; line++) {
       const location = { uri: source.uri, line, rootLine: rootLine === null ? line : rootLine };
       const clean = lines[line].text;
-      const directive = clean.match(/^\s*#\s*(\w+)\b(.*)$/);
-      const name = directive ? directive[1].toLowerCase() : null;
-      const argument = directive ? directive[2].trim() : "";
-      const isActive = preprocessorActive();
-      const conditional = preprocessorUncertain() || frames.length > 0;
+      const directive = !continued && clean.match(/^\s*#\s*(\w+)\b(.*)$/);
+      continued = /\\$/.test(clean);
+      const name = directive ? directive[1] : null;
+      const conditional = conditionalDepth > 0;
 
-      if (name === "define" && isActive) {
-        const match = clean.match(/^\s*#\s*define\s+([A-Za-z_]\w*)(?:\s*\(([^)]*)\))?\s*(.*?)\s*$/);
+      if (name === "define") {
+        let logicalLine = clean;
+        let nextLine = line;
+        while (/\\$/.test(logicalLine) && nextLine + 1 < lines.length) {
+          logicalLine = logicalLine.slice(0, -1) + lines[++nextLine].text;
+        }
+        const match = logicalLine.match(/^\s*#\s*define\s+([A-Za-z_]\w*)(?:\(([^)]*)\))?\s*(.*?)\s*$/);
         if (match) {
           const macro = {
             uri: source.uri, line, rootLine: location.rootLine,
             name: match[1], character: clean.indexOf(match[1]),
-            parameters: match[2] ? match[2].split(",").map(value => value.trim()).filter(Boolean) : null,
-            replacement: match[3], stage: null
+            parameters: match[2] !== undefined ? match[2].split(",").map(value => value.trim()).filter(Boolean) : null,
+            replacement: match[3], stage: null, conditional
           };
           macro.documentation = [
             lines[line].leadingComment,
             ...lines[line].comments.filter(comment => !comment.standalone).map(comment => comment.inlineText)
           ].filter(Boolean).join("\n");
           defines.set(macro.name, macro);
+          if ([...macro.replacement.matchAll(/"(?:\\.|[^"\\])*"|##|#/g)].some(token => token[0] === "#")) {
+            warnings.push({ ...location, message: "RSLC does not support # in macro replacement lists when the definition is active." });
+          }
         }
         entries.push({ ...location, ...lines[line], conditional });
         continue;
       }
       if (name === "undef") {
-        if (isActive) issues.push({ ...location, message: "The RA preprocessor does not support #undef." });
+        const match = directive[2].trim().match(/^([A-Za-z_]\w*)$/);
+        if (match) defines.delete(match[1]);
         entries.push({ ...location, ...lines[line], conditional });
         continue;
       }
-      if (name === "ifndef") {
-        if (isActive) issues.push({ ...location, message: "The RA preprocessor does not support #ifndef." });
-        frames.push({ parentActive: isActive, active: false, matched: false, uncertain: true });
-        entries.push({ ...location, ...lines[line], conditional: true });
-        continue;
-      }
-      if (name === "ifdef" || name === "if") {
-        const result = name === "ifdef" ?
-          /^\s*([A-Za-z_]\w*)\s*$/.test(argument) && defines.has(argument.trim()) :
-          Boolean(evaluatePreprocessor(argument, new Set(defines.keys()), defines));
-        frames.push({ parentActive: isActive, active: isActive && result, matched: result, uncertain: false });
+      if (name === "ifdef" || name === "ifndef" || name === "if") {
+        conditionalDepth++;
         entries.push({ ...location, ...lines[line], conditional });
-        continue;
-      }
-      if (name === "elif" || name === "else") {
-        const frame = frames[frames.length - 1];
-        if (frame) {
-          if (name === "elif" && !frame.matched) {
-            const result = Boolean(evaluatePreprocessor(argument, new Set(defines.keys()), defines));
-            frame.active = frame.parentActive && result;
-            frame.matched = result;
-          } else if (name === "else") {
-            frame.active = frame.parentActive && !frame.matched;
-            frame.matched = true;
-          }
-        }
-        entries.push({ ...location, ...lines[line], conditional: true });
         continue;
       }
       if (name === "endif") {
-        if (frames.length) frames.pop();
-        entries.push({ ...location, ...lines[line], conditional: true });
-        continue;
-      }
-      if (!isActive) {
+        conditionalDepth = Math.max(0, conditionalDepth - 1);
         entries.push({ ...location, ...lines[line], conditional: true });
         continue;
       }
 
       const include = includeAtLine(clean);
+      const pragma = /^\s*#\s*pragma\b/.test(clean);
+      if (conditional && (include || pragma)) {
+        warnings.push({ ...location, message: include ?
+          "RetroArch processes includes even inside conditional preprocessor blocks." :
+          "RetroArch may process pragmas even inside conditional preprocessor blocks." });
+      }
       if (!include) {
         entries.push({ ...location, ...lines[line], conditional });
         continue;
@@ -361,7 +235,6 @@ async function buildIncludeModel(root, resolve, read) {
       }
       await visit(included, location.rootLine);
     }
-    while (frames.length > baseDepth) frames.pop();
     active.delete(key);
   }
 
@@ -395,7 +268,7 @@ async function buildIncludeModel(root, resolve, read) {
     define.stage = entries.find(entry => entry.uri.toString() === define.uri.toString() &&
       entry.line === define.line)?.stage || null;
   }
-  return { entries, parameters, aliases, defines: [...defines.values()], issues, dependencies, missingOptional };
+  return { entries, parameters, aliases, defines: [...defines.values()], issues, warnings, dependencies, missingOptional };
 }
 
 module.exports = { buildIncludeModel, definitionComment, includeAtLine, uncommentLines };

@@ -13,7 +13,7 @@ VS Code language support for Libretro `.slang` shaders and `.slangp` presets.
 - Nested include and framebuffer-format diagnostics, including missing files and include cycles
 - Parameter hover and Go to Definition across included files
 - Macro hover with signatures and documentation from adjacent or inline comments, including definitions in included files
-- Preprocessor-aware include expansion with `#define`, `#ifdef`, `#if`, `#elif`, `#else`, and `#endif`; `#undef` and `#ifndef` are reported as unsupported by the RetroArch preprocessor
+- RSLC-compatible conditional directives and macros; warnings for includes and pragmas inside conditional blocks
 - Hover documentation from contiguous comments above a definition or an inline comment after it
 - Go to Definition for recognized functions, uniform-block members, and stage interface declarations
 - Warnings for recognized uniform type mismatches and vertex/fragment interface type mismatches at matching locations
@@ -63,11 +63,22 @@ Set the `GLSLANG_TEST_PATH` environment variable to the compiler executable when
 The Slang specification permits omitting the parameter step; this extension warns when
 it is omitted and reports nonnumeric parameter values as errors.
 
-The include model follows nested includes in source order, including directives inside
-preprocessor conditionals, and uses unsaved editor contents when available. Diagnostics
+RetroArch expands includes and processes Slang pragmas before evaluating GLSL
+conditionals, so includes in inactive branches are still read and metadata pragmas
+still apply. The extension warns about includes and pragmas inside conditional blocks,
+including those in nested files. It follows nested includes in source order and uses
+unsaved editor contents when available. Diagnostics
 from an included file are shown on the including line in the open shader. Parameter
 resolution covers the current file and its includes, not shaders that include the current
 file or other passes in a preset.
+
+RSLC supports `#ifndef`, `#undef`, integer `#if` expressions, `defined`, object-like
+and function-like macros, and token pasting; it does not support macro stringizing.
+The extension warns about `#` in macro replacement lists, including inactive definitions.
+The extension passes GLSL directives through to `glslangValidator`, not RSLC.
+Macro hover indexes definitions lexically, without evaluating conditions or expanding
+macros; conditional definitions and `#undef` may therefore make navigation approximate.
+This compiler validation is not a guarantee of RSLC compatibility.
 
 Semantic analysis recognizes common global and local declarations, function parameters,
 struct names, uniform-block members, and function declarations and definitions.

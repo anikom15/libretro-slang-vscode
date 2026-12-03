@@ -37,6 +37,10 @@ const slangGrammar = JSON.parse(fs.readFileSync(
   "utf8"
 ));
 assert.strictEqual(slangGrammar.scopeName, "source.glsl.libretro-slang");
+const preprocessorPattern = slangGrammar.repository.preprocessor.patterns.find(pattern => pattern.name === "meta.preprocessor.glsl");
+for (const directive of ["ifndef", "undef"]) {
+  assert.ok(new RegExp(preprocessorPattern.match).test(`#${directive} FEATURE`));
+}
 assert.ok(JSON.stringify(slangGrammar).includes("#\\\\s*pragma\\\\s+parameter"));
 const formatPattern = slangGrammar.repository["slang-pragmas"].patterns.find(pattern => pattern.name === "meta.slang.pragma.format");
 assert.ok(new RegExp(formatPattern.match).test("#pragma format R16G16B16A16_SFLOAT"));
@@ -273,13 +277,59 @@ function document(text, file = "C:\\shaders\\root.slang") {
   files["C:\\shaders\\shared.inc"] = '#include "nested.inc"\n#pragma stage vertex';
   files["C:\\shaders\\nested.inc"] = '#pragma parameter Gain "Gain" 1.0 0.0 2.0 0.1';
   const rootDocument = document(
-    '#version 450\n#if 0\n#include "shared.inc"\n#endif\n#pragma stage vertex\n#pragma stage fragment\nfloat value = Gain;'
+    '#version 450\n#if 0\n#include "shared.inc"\n#endif\n#pragma stage fragment\nfloat value = Gain;'
   );
   let model = await shaderModel(rootDocument);
-  assert.strictEqual(model.parameters.length, 0);
-  assert.strictEqual(model.dependencies.has("C:\\shaders\\shared.inc"), false);
+  assert.strictEqual(model.parameters.length, 1);
+  assert.strictEqual(model.dependencies.has("C:\\shaders\\shared.inc"), true);
   assert.strictEqual(model.entries.find(entry => entry.text.includes("float value")).stage, "fragment");
-  assert.strictEqual((await validateSlang(rootDocument, model)).length, 0);
+  const conditionalIncludeDiagnostics = await validateSlang(rootDocument, model);
+  assert.strictEqual(conditionalIncludeDiagnostics.filter(item => item.message.includes("conditional preprocessor blocks")).length, 4);
+  assert.ok(conditionalIncludeDiagnostics.every(item => item.range.line === 2 && item.severity === vscode.DiagnosticSeverity.Warning));
+  assert.ok(conditionalIncludeDiagnostics.some(item => item.message.includes("nested.inc:1")));
+  assert.ok(conditionalIncludeDiagnostics.some(item => item.message.includes("shared.inc:2")));
+  assert.ok(stageSource(model, "vertex").text.includes("#if 0"));
+  assert.ok(stageSource(model, "vertex").text.includes("#endif"));
+
+  const conditionalMissing = await validate(document([
+    "#version 450", "#if 0", '#include "absent.inc"', "#endif",
+    "#pragma stage vertex", "#pragma stage fragment"
+  ].join("\n")));
+  assert.ok(conditionalMissing.some(item => item.message.includes("was not found") && item.range.line === 2));
+  assert.ok(conditionalMissing.some(item => item.message.includes("processes includes") && item.range.line === 2));
+
+  const conditionalPragmas = await validate(document([
+    "#version 450", "#ifndef FEATURE", "#if 1",
+    '#pragma include_optional "absent.inc"', '#pragma parameter Option "Option" 1 0 2 0.1',
+    "#else", "#pragma format R8_UNORM", "#endif", "#endif",
+    "#pragma stage vertex", "#pragma stage fragment"
+  ].join("\n")));
+  assert.deepStrictEqual(Array.from(conditionalPragmas.filter(item => item.message.includes("conditional preprocessor blocks")),
+    item => [item.range.line, item.severity]), [[3, 1], [4, 1], [6, 1]]);
+
+  files["C:\\shaders\\open-condition.inc"] = "#if 0\nfloat guarded;";
+  const acrossFiles = await validate(document([
+    "#version 450", '#include "open-condition.inc"', '#include "absent.inc"',
+    "#endif", "#pragma stage vertex", "#pragma stage fragment"
+  ].join("\n")));
+  assert.ok(acrossFiles.some(item => item.range.line === 2 && item.message.includes("processes includes")));
+  assert.ok(!acrossFiles.some(item => item.range.line === 4 && item.message.includes("conditional")));
+
+  const macroWarnings = await validate(document([
+    "#version 450", "#define JOIN(a, b) a ## b", '#define TEXT "not # stringizing"',
+    "#define STRINGIFY(x) \\", "  #x", "#if 0", "#define UNUSED(x) #x", "#endif",
+    "/* #pragma parameter NotReal */", "#pragma stage vertex", "#pragma stage fragment"
+  ].join("\n")));
+  assert.deepStrictEqual(Array.from(macroWarnings.filter(item => item.message.includes("macro replacement")),
+    item => [item.range.line, item.severity]), [[3, 1], [6, 1]]);
+  assert.ok(!macroWarnings.some(item => item.message.includes("conditional preprocessor blocks")));
+  const continuedMacro = await shaderModel(document([
+    "#define DECLARE \\", "  float notADeclaration;", "float realDeclaration;"
+  ].join("\n"), "C:\\shaders\\continuation.inc"));
+  assert.strictEqual(continuedMacro.defines[0].replacement.trim(), "float notADeclaration;");
+  const continuedSymbols = buildSemanticModel(continuedMacro).symbols.map(symbol => symbol.name);
+  assert.ok(!continuedSymbols.includes("notADeclaration"));
+  assert.ok(continuedSymbols.includes("realDeclaration"));
 
   files["C:\\shaders\\stages.inc"] = '#pragma stage vertex\nfloat vertexValue;\n#include "fragment.inc"\nfloat stillFragment;';
   files["C:\\shaders\\fragment.inc"] = '#pragma stage fragment\nfloat fragmentValue;';
@@ -446,7 +496,7 @@ function document(text, file = "C:\\shaders\\root.slang") {
   ].join("\n")));
   assert.strictEqual(conditionalInclude.parameters.length, 1);
   assert.strictEqual(conditionalInclude.parameters[0].name, "IncludedGain");
-  assert.strictEqual(conditionalInclude.issues.length, 0);
+  assert.ok(conditionalInclude.issues.some(issue => issue.message.includes('Include "missing.inc" was not found')));
 
   const samplerBuiltins = document([
     "#version 450",
@@ -460,16 +510,19 @@ function document(text, file = "C:\\shaders\\root.slang") {
   assert.strictEqual(builtinType("NoiseFeedback", samplerModel, samplerSemantic), "sampler2D");
   assert.strictEqual(builtinType("NoiseFeedbackSize", samplerModel, samplerSemantic), "vec4");
 
-  const unsupportedPreprocessor = await validate(document([
-    "#undef FEATURE",
-    "#ifndef FEATURE",
-    "float hidden;",
-    "#endif",
-    "#pragma stage vertex",
-    "#pragma stage fragment"
-  ].join("\n")));
-  assert.ok(unsupportedPreprocessor.some(item => item.message.includes("#undef")));
-  assert.ok(unsupportedPreprocessor.some(item => item.message.includes("#ifndef")));
+  const supportedPreprocessor = document([
+    "#version 450", "#define FEATURE 1", "#undef FEATURE", "#ifndef FEATURE",
+    "#define MULTIPLY(x) ((x) * 2)", "#define PAREN (1 + 2)", "#define EMPTY() 1",
+    "#if ((3 << 2) & 4) && defined(FEATURE)", "#else", "#endif", "#endif",
+    "#pragma stage vertex", "#pragma stage fragment"
+  ].join("\n"));
+  const supportedModel = await shaderModel(supportedPreprocessor);
+  assert.strictEqual((await validateSlang(supportedPreprocessor, supportedModel)).length, 0);
+  assert.ok(!supportedModel.defines.some(define => define.name === "FEATURE"));
+  assert.deepStrictEqual(supportedModel.defines.find(define => define.name === "MULTIPLY").parameters, ["x"]);
+  assert.strictEqual(supportedModel.defines.find(define => define.name === "PAREN").parameters, null);
+  assert.strictEqual(supportedModel.defines.find(define => define.name === "PAREN").replacement, "(1 + 2)");
+  assert.deepStrictEqual(supportedModel.defines.find(define => define.name === "EMPTY").parameters, []);
 
   const outputDocument = document([
     "#version 450",
@@ -540,6 +593,20 @@ function document(text, file = "C:\\shaders\\root.slang") {
   assert.ok(!(await validate(optionalUnknown)).some(item => item.message.includes("gl_Position")));
 
   if (process.env.GLSLANG_TEST_PATH) {
+    files["C:\\shaders\\conditional-code.inc"] = "this is not valid GLSL;";
+    const preprocessorShader = await shaderModel(document([
+      "#version 450", "#define OLD 1", "#undef OLD", "#ifndef OLD",
+      "#define MULTIPLY(x) ((x) * 2.0)", "#define JOIN(a,b) a ## b", "#endif",
+      "#if 0", '#include "conditional-code.inc"', "#endif",
+      "#pragma stage vertex", "void main() { gl_Position = vec4(MULTIPLY(0.5)); }",
+      "#pragma stage fragment", "layout(location = 0) out vec4 JOIN(col,or);",
+      "#if ((3 << 2) & 4) == 4 && defined(MULTIPLY)",
+      "void main() { color = vec4(1.0); }", "#else",
+      "this is not valid GLSL;", "#endif"
+    ].join("\n")));
+    assert.ok(preprocessorShader.warnings.some(warning => warning.message.includes("processes includes")));
+    assert.deepStrictEqual(await validateWithCompiler(preprocessorShader, process.env.GLSLANG_TEST_PATH), []);
+
     const compilerShader = document([
       "#version 450",
       "#pragma stage vertex",

@@ -206,12 +206,6 @@ async function validateSlang(document, model) {
         diagnostics.push(diagnostic(document, line, `"${format}" is not a supported .slang framebuffer format.`));
       }
     }
-    if (/^\s*#\s*(?:undef|ifndef)\b/i.test(text)) {
-      const directive = text.match(/^\s*#\s*(undef|ifndef)\b/i)[1];
-      diagnostics.push(diagnostic(document, line,
-        `The RA preprocessor does not support #${directive.toLowerCase()}.`, vscode.DiagnosticSeverity.Warning));
-    }
-
     if (/^\s*#\s*pragma\s+parameter\b/i.test(text) &&
         !model.parameters.some(parameter => parameter.uri.toString() === entry.uri.toString() &&
           parameter.line === entry.line && parameter.rootLine === entry.rootLine)) {
@@ -254,6 +248,10 @@ async function validateSlang(document, model) {
   for (const issue of model.issues) {
     const source = issue.uri.toString() === document.uri.toString() ? "" : ` (${issue.uri.toString()}:${issue.line + 1})`;
     diagnostics.push(diagnostic(document, issue.rootLine, issue.message + source));
+  }
+  for (const warning of model.warnings) {
+    const source = warning.uri.toString() === document.uri.toString() ? "" : ` (${warning.uri.toString()}:${warning.line + 1})`;
+    diagnostics.push(diagnostic(document, warning.rootLine, warning.message + source, vscode.DiagnosticSeverity.Warning));
   }
 
   const semantic = buildSemanticModel(model);

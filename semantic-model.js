@@ -70,9 +70,15 @@ function builtinType(name, model = null, semantic = null) {
 function tokensFor(model) {
   const tokens = [];
   let conditionalDepth = 0;
+  let directiveContinuation = false;
   for (const entry of model.entries) {
+    if (directiveContinuation) {
+      directiveContinuation = /\\$/.test(entry.text);
+      continue;
+    }
     const directive = entry.text.match(/^\s*#\s*(\w+)/);
     if (directive) {
+      directiveContinuation = /\\$/.test(entry.text);
       if (/^(if|ifdef|ifndef)$/.test(directive[1])) conditionalDepth++;
       else if (directive[1] === "endif") conditionalDepth = Math.max(0, conditionalDepth - 1);
       continue;
@@ -176,6 +182,7 @@ function buildSemanticModel(model) {
   const structNames = new Set();
   const macroTypes = new Map();
   for (const define of model.defines || []) {
+    if (define.conditional || define.parameters) continue;
     const first = define.replacement.trim().match(/^([A-Za-z_]\w*)/);
     if (first) macroTypes.set(define.name, first[1]);
   }
