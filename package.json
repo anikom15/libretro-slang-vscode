@@ -1,8 +1,9 @@
 {
   "name": "libretro-slang",
+  "icon": "share/icon.png",
   "displayName": "Libretro Slang",
   "description": "Syntax highlighting and language support for Libretro .slang shaders and .slangp presets",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "ScanlineClassic",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -14,10 +15,6 @@
   },
   "categories": [
     "Programming Languages"
-  ],
-  "activationEvents": [
-    "onLanguage:libretro-slang",
-    "onLanguage:libretro-slang-preset"
   ],
   "main": "./extension.js",
   "contributes": {
